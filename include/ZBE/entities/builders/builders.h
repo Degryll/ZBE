@@ -966,6 +966,7 @@ public:
     ReactorType reactor = (*reactorBuilder)(ent);
     std::shared_ptr<Shape<Shapes...>> shape = (*shapeBuilder)(ent);
     auto iner = std::make_shared<Iner>(shape, actor, reactor);
+    iner->setIdentity(ent.get());
     for(auto pair : inerLists) {
       auto ticket = pair.second->push_front(iner);
       ent->addTicket(pair.first, ticket);
@@ -1021,6 +1022,7 @@ public:
     ReactorType reactor = (*reactorBuilder)(ent);
     std::shared_ptr<Shape<Shapes...>> shape = (*shapeBuilder)(ent);
     auto inator = std::make_shared<Inator>(shape, actor, reactor);
+    inator->setIdentity(ent.get());
 
     inator->setIners(internalInerList);
 

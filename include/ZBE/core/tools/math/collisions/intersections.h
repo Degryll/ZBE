@@ -581,7 +581,7 @@ bool intersectionMovingNSphereOutsideNSphere(NSphere<dim> sphere1, Vector<dim> v
 }
 
 template<unsigned dim>
-double distancePointTriangle(Point<dim>& point, Triangle<dim> triangle, Point<dim>& closestpoint,  Vector<dim>& normal, double& sqrDistance) {
+bool distancePointTriangle(Point<dim>& point, Triangle<dim> triangle, Point<dim>& closestpoint,  Vector<dim>& normal, double& sqrDistance) {
   const double ZERO = 0.0;
   const double ONE = 1.0;
   const double TWO = 2.0;

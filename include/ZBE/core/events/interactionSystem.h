@@ -10,9 +10,13 @@
 #ifndef ZBE_CORE_EVENTS_INTERACTIONSYSTEM_H
 #define ZBE_CORE_EVENTS_INTERACTIONSYSTEM_H
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <memory>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #ifdef _MSC_VER
 #define NOMINMAX
@@ -324,6 +328,15 @@ public:
     return ReactorType(reactor);
   }
 
+  const void* getIdentity() const {
+    return identity != nullptr ? identity : shape.get();
+  }
+
+  // Entity builders use this so separate wrappers for one entity share a collision key.
+  void setIdentity(const void* identity) {
+    this->identity = identity;
+  }
+
   void setShape(std::shared_ptr<Shape<Shapes...>> shape) {
     this->shape = shape;
   }
@@ -342,6 +355,7 @@ private:
   std::shared_ptr<Shape<Shapes...>> shape;
   ActorType actor;
   ReactorType reactor;
+  const void* identity{};
 };
 
 /* Sample interaction selector implementation
@@ -416,6 +430,15 @@ private:
 
 template <typename Overloaded, typename IData, typename ActorType, typename ReactorType, typename ...Shapes>
 class InteractionEventGenerator : virtual public Daemon {
+private:
+  using EventType = InteractionEvent<IData, ActorType, ReactorType>;
+  struct PendingEvent {
+    const void* receiverIdentity;
+    uint64_t time;
+    IData normalSum;
+    std::unique_ptr<EventType> event;
+  };
+
 public:
 
   explicit InteractionEventGenerator(uint64_t id = 0) : id(id), ators(), contextTime(), es(EventStore::getInstance()) {}
@@ -433,8 +456,43 @@ public:
       return;
     }
     uint64_t timeLimit = contextTime->getRemainTime();
+    std::vector<PendingEvent> candidates;
     for(auto iator : (*ators)) {
-      getCollision(iator, timeLimit);
+      getCollision(iator, timeLimit, candidates);
+    }
+
+    std::vector<PendingEvent> pendingEvents;
+    const auto samePoint = [](const auto& lhs, const auto& rhs) {
+      if constexpr (requires { lhs.x; lhs.y; lhs.z; }) {
+        return lhs.x == rhs.x && lhs.y == rhs.y && lhs.z == rhs.z;
+      } else if constexpr (requires { lhs.x; lhs.y; }) {
+        return lhs.x == rhs.x && lhs.y == rhs.y;
+      } else {
+        return lhs == rhs;
+      }
+    };
+    for (auto& candidate : candidates) {
+      auto duplicate = std::find_if(pendingEvents.begin(), pendingEvents.end(), [&](const PendingEvent& pending) {
+        return pending.receiverIdentity == candidate.receiverIdentity
+            && pending.time == candidate.time
+            && samePoint(pending.event->data.point, candidate.event->data.point);
+      });
+      const bool merged = duplicate != pendingEvents.end();
+      if (!merged) {
+        pendingEvents.push_back(std::move(candidate));
+      } else if constexpr (requires(IData& accumulated, const IData& collision) { accumulated.normal += collision.normal; }) {
+        duplicate->normalSum.normal += candidate.normalSum.normal;
+      }
+    }
+
+    for (auto& pending : pendingEvents) {
+      if constexpr (requires(IData& collision) { collision.normal; }) {
+        const double normalLengthSqr = dot(pending.normalSum.normal, pending.normalSum.normal);
+        if (normalLengthSqr > 0.0) {
+          pending.event->data.normal = pending.normalSum.normal.normalize();
+        }
+      }
+      this->es.storeEvent(pending.event.release());
     }
   }
 
@@ -447,8 +505,8 @@ public:
   }
 
 private:
-  void getCollision(std::shared_ptr<Interactionator<ActorType, ReactorType, Shapes...>> ator, uint64_t timeLimit) {
-    std::vector<InteractionEvent<IData, ActorType, ReactorType>> out;
+  void getCollision(std::shared_ptr<Interactionator<ActorType, ReactorType, Shapes...>> ator, uint64_t timeLimit,
+      std::vector<PendingEvent>& candidates) {
     std::variant<uint64_t> vbest = timeLimit;
     auto iners = ator->getIners();
     for(auto iner : *iners) {
@@ -460,10 +518,11 @@ private:
         uint64_t best = data.time;
         vbest = best;
         auto eventTime = contextTime->getEventTime() + best;
-        auto iea = new InteractionEvent<IData, ActorType, ReactorType>(id, eventTime, data, ator->getActor(), iner->getReactor());
-        auto ieb = new InteractionEvent<IData, ActorType, ReactorType>(id, eventTime, data, iner->getActor(), ator->getReactor());
-        this->es.storeEvent(iea);
-        this->es.storeEvent(ieb);
+        // The reactor receives the event; the actor only dispatches its reaction.
+        candidates.push_back({iner->getIdentity(), eventTime, data,
+            std::make_unique<EventType>(id, eventTime, data, ator->getActor(), iner->getReactor())});
+        candidates.push_back({ator->getIdentity(), eventTime, data,
+            std::make_unique<EventType>(id, eventTime, data, iner->getActor(), ator->getReactor())});
       }
     }  // for iners
   }
