@@ -170,6 +170,15 @@ void JSONSimpleModelSheetFileLoad(std::istream& is, std::shared_ptr<SDLOGLWindow
     // TODO necesitaremos añadir múltiples definiciones de model a un solo OGLModelSheet en el futuro.
     // }
     rsrcModelSheet->insert(name, modelSheet);
+
+    const std::string variantPrefix = "graphics."s + graphicsName + ".";
+    for (const auto& variantGraphic : graphicsStore->getByPrefix(variantPrefix)) {
+      const std::string variantName = variantGraphic.first.substr(variantPrefix.size());
+      if (!variantName.empty()) {
+        auto variantModelSheet = std::make_shared<SimpleOGLModelSheet>(window, variantGraphic.first, graphicsStore);
+        rsrcModelSheet->insert(name + "."s + variantName, variantModelSheet);
+      }
+    }
   } catch (json::parse_error &e) {
     SysError::setError(std::string("JSONMultiSpriteSheetFileLoad - ERROR: Json failed to parse: ") + std::string(e.what()));
   } catch (nlohmann::detail::type_error &e) {

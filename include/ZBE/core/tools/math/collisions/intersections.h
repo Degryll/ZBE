@@ -725,6 +725,32 @@ bool distancePointTriangle(Point<dim>& point, Triangle<dim> triangle, Point<dim>
 
 template<unsigned dim>
 bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector<dim> sVelocity, Triangle<dim> triangle, Vector<dim> tVelocity, uint64_t& time, Point<dim>& point, Vector<dim>& normal) {
+    Vector<dim> V = sVelocity - tVelocity;
+    // Include one quantum because collision times are rounded down.
+    double maxTime = (static_cast<double>(time) + TIME_QUANTUM) * INVERSE_SECOND;
+    double tEnter = 0.0;
+    double tExit = maxTime;
+    for (unsigned i = 0; i < dim; ++i) {
+        double triangleMin = std::min(triangle.a[i], std::min(triangle.b[i], triangle.c[i])) - sphere.r - PRECISION;
+        double triangleMax = std::max(triangle.a[i], std::max(triangle.b[i], triangle.c[i])) + sphere.r + PRECISION;
+        if (V[i] == 0.0) {
+            if (sphere.c[i] < triangleMin || sphere.c[i] > triangleMax) {
+                return false;
+            }
+        } else {
+            double t1 = (triangleMin - sphere.c[i]) / V[i];
+            double t2 = (triangleMax - sphere.c[i]) / V[i];
+            if (t1 > t2) {
+                std::swap(t1, t2);
+            }
+            tEnter = std::max(tEnter, t1);
+            tExit = std::min(tExit, t2);
+            if (tEnter > tExit + PRECISION) {
+                return false;
+            }
+        }
+    }
+
     // Test for initial overlap or contact.
     double sqrDistance;
     distancePointTriangle<dim>(sphere.c, triangle, point, normal, sqrDistance);
@@ -740,7 +766,6 @@ bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector
     // Compute the velocity of the sphere relative to the triangle.
     //-------
 
-    Vector<dim> V = sVelocity - tVelocity;
     double sqrLenV = dot(V, V);
     if (sqrLenV == 0.0) {
         // The sphere and triangle are separated and the sphere is not
@@ -766,11 +791,6 @@ bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector
         triangle.b - triangle.a,
         triangle.c - triangle.b,
         triangle.a - triangle.c
-    };
-    std::array<double, 3> sqrLenE = {
-        dot(E[0], E[0]),
-        dot(E[1], E[1]),
-        dot(E[2], E[2])
     };
     Vector<dim> U = cross(E[0], E[1]).normalize();
     std::array<Vector<dim>, 3> ExU = {
@@ -820,6 +840,7 @@ bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector
             if(intersectTime<=time) {
                 time = intersectTime;
                 point = sphere.c + (static_cast<double>(time) * sVelocity)/SECOND;
+                // SysError::setDebug("Triangle points: " + std::to_string(triangle.a.x) + ", " + std::to_string(triangle.a.y) + ", " + std::to_string(triangle.a.z) + "; Sphere center: " + std::to_string(sphere.c.x) + ", " + std::to_string(sphere.c.y) + ", " + std::to_string(sphere.c.z) + "; Sphere radius: " + std::to_string(sphere.r) + "; Sphere velocity: " + std::to_string(sVelocity.x) + ", " + std::to_string(sVelocity.y) + ", " + std::to_string(sVelocity.z) + "; Triangle velocity: " + std::to_string(tVelocity.x) + ", " + std::to_string(tVelocity.y) + ", " + std::to_string(tVelocity.z) + "; Intersection time: " + std::to_string(time) + "; Intersection point: " + std::to_string(point.x) + ", " + std::to_string(point.y) + ", " + std::to_string(point.z), false);
                 return true && time;  // Only if time > 0
             } else {
                 return false;
@@ -853,6 +874,7 @@ bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector
             if(intersectTime<=time) {
                 time = intersectTime;
                 point = sphere.c + (static_cast<double>(time) * sVelocity)/SECOND;
+                // SysError::setDebug("Triangle points: " + std::to_string(triangle.a.x) + ", " + std::to_string(triangle.a.y) + ", " + std::to_string(triangle.a.z) + "; Sphere center: " + std::to_string(sphere.c.x) + ", " + std::to_string(sphere.c.y) + ", " + std::to_string(sphere.c.z) + "; Sphere radius: " + std::to_string(sphere.r) + "; Sphere velocity: " + std::to_string(sVelocity.x) + ", " + std::to_string(sVelocity.y) + ", " + std::to_string(sVelocity.z) + "; Triangle velocity: " + std::to_string(tVelocity.x) + ", " + std::to_string(tVelocity.y) + ", " + std::to_string(tVelocity.z) + "; Intersection time: " + std::to_string(time) + "; Intersection point: " + std::to_string(point.x) + ", " + std::to_string(point.y) + ", " + std::to_string(point.z), false);
                 return true && time;  // Only if time > 0
             } else {
                 return false;
@@ -867,6 +889,12 @@ bool intersectionMovingNSphereOutsideMovingNTriangle(NSphere<dim> sphere, Vector
   // of the sphere-swept volume triangular faces.  Determine whether
   // the ray intersects the half cylinders or sphere wedges of the
   // sphere-swept volume.
+
+    std::array<double, 3> sqrLenE = {
+        dot(E[0], E[0]),
+        dot(E[1], E[1]),
+        dot(E[2], E[2])
+    };
 
   // Test for contact with half cylinders of the sphere-swept
   // volume.  First, precompute some dot products required in the

@@ -3,6 +3,24 @@
         "generator" : "Khronos glTF Blender I/O v3.4.50",
         "version" : "2.0"
     },
+    "extensionsUsed" : [
+        "KHR_materials_variants"
+    ],
+    "extensions" : {
+        "KHR_materials_variants" : {
+            "variants" : [
+                {
+                    "name" : "baldo"
+                },
+                {
+                    "name" : "baldoRad"
+                },
+                {
+                    "name" : "baldoPurple"
+                }
+            ]
+        }
+    },
     "scene" : 0,
     "scenes" : [
         {
@@ -21,10 +39,32 @@
     "materials" : [
         {
             "doubleSided" : true,
-            "name" : "TrianguloIsosceles",
+            "name" : "TrianguloIsosceles_baldo",
             "pbrMetallicRoughness" : {
                 "baseColorTexture" : {
                     "index" : 0
+                },
+                "metallicFactor" : 0,
+                "roughnessFactor" : 0.5
+            }
+        },
+        {
+            "doubleSided" : true,
+            "name" : "TrianguloIsosceles_baldoRad",
+            "pbrMetallicRoughness" : {
+                "baseColorTexture" : {
+                    "index" : 1
+                },
+                "metallicFactor" : 0,
+                "roughnessFactor" : 0.5
+            }
+        },
+        {
+            "doubleSided" : true,
+            "name" : "TrianguloIsosceles_baldoPurple",
+            "pbrMetallicRoughness" : {
+                "baseColorTexture" : {
+                    "index" : 2
                 },
                 "metallicFactor" : 0,
                 "roughnessFactor" : 0.5
@@ -42,7 +82,25 @@
                         "NORMAL" : 2
                     },
                     "indices" : 3,
-                    "material" : 0
+                    "material" : 0,
+                    "extensions" : {
+                        "KHR_materials_variants" : {
+                            "mappings" : [
+                                {
+                                    "material" : 0,
+                                    "variants" : [ 0 ]
+                                },
+                                {
+                                    "material" : 1,
+                                    "variants" : [ 1 ]
+                                },
+                                {
+                                    "material" : 2,
+                                    "variants" : [ 2 ]
+                                }
+                            ]
+                        }
+                    }
                 }
             ]
         }
@@ -51,6 +109,14 @@
         {
             "sampler" : 0,
             "source" : 0
+        },
+        {
+            "sampler" : 0,
+            "source" : 1
+        },
+        {
+            "sampler" : 0,
+            "source" : 2
         }
     ],
     "images" : [
@@ -58,6 +124,16 @@
             "mimeType" : "image/png",
             "name" : "baldo",
             "uri" : "baldo.png"
+        },
+        {
+            "mimeType" : "image/png",
+            "name" : "baldoRad",
+            "uri" : "baldoRad.png"
+        },
+        {
+            "mimeType" : "image/png",
+            "name" : "baldoPurple",
+            "uri" : "baldoPurple.png"
         }
     ],
     "accessors" : [

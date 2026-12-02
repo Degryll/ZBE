@@ -10,9 +10,11 @@
 
  #define SDL_MAIN_HANDLED
 #include <chrono>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
+#include <random>
 #include <sstream>
 #include <string>
 
@@ -36,6 +38,7 @@
 #include "ZBE/JSON/JSONFactory.h"
 
 #include "zandbokz.h"
+#include "ZandBokzGenerator.h"
 #include "ZandBokzFactories.h"
 #include "ZandBokzInteractionSystem.h"
 
@@ -90,6 +93,23 @@ int main(int /*argc*/, char** /*argv*/) {
 
   spdlog::set_default_logger(logger);
   spdlog::default_logger()->set_level(spdlog::level::trace);
+
+  const std::filesystem::path levelPath{"data/ZandBokz/app/levels/1"};
+  const auto caveParameters =
+      zandbokz::ZandBokzGenerator::loadConfiguration(levelPath / "cave-generation.json");
+  std::size_t generatedPlatforms = 0;
+  while (generatedPlatforms == 0) {
+    std::random_device randomDevice;
+    std::mt19937 randomEngine{randomDevice()};
+    std::uniform_int_distribution<std::uint32_t> seedDistribution;
+    const std::uint32_t randomSeed = seedDistribution(randomEngine);
+    SPDLOG_INFO("Semilla de generacion procedural: {}", randomSeed);
+    generatedPlatforms = zandbokz::ZandBokzGenerator::generateProceduralPlatforms(
+        caveParameters, randomSeed, levelPath / "plataformas.json", levelPath / "goal.json");
+    if (generatedPlatforms == 0) {
+      SPDLOG_WARN("No se generaron plataformas. Reintentando con nueva semilla.");
+    }
+  }
 
   using namespace zbe;
   using namespace zandbokz;

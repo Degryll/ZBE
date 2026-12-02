@@ -1,0 +1,23 @@
+{
+  "gridX": 6,
+  "gridY": 6,
+  "gridZ": 6,
+  "voxelSize": 2000.0,
+  "noiseFrequency": 0.085,
+  "noiseOctaves": 8,
+  "noiseAmplitudeDecay": 0.5,
+  "noiseFrequencyMultiplier": 2.0,
+  "solidThreshold": 0.52,
+  "mainTunnelRadius": 3.2,
+  "branchTunnelRadius": 1.8,
+  "branchStartZ": 2.0,
+  "branchEndOffsetX": 6.0,
+  "branchEndOffsetY": 1.5,
+  "branchEndZ": 12.0,
+  "mainTunnelXAmplitude": 4.5,
+  "mainTunnelYOffset": 2.5,
+  "mainTunnelXFrequency": 0.19,
+  "mainTunnelYFrequency": 0.16,
+  "goalTunnelZ": 1.5,
+  "triangleModels": ["TrianguloIsosceles", "TrianguloIsosceles.baldoRad", "TrianguloIsosceles.baldoPurple"]
+}

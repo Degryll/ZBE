@@ -7,7 +7,9 @@
 */
 
 #include <forward_list>
+#include <map>
 #include <spdlog/spdlog.h>
+#include <utility>
 
 #include "ZBE/glTF/resources/GlTFResourceLoader.h"
 
@@ -34,23 +36,148 @@ namespace zbe {
 
     if (!res) {
       SysError::setError("ERROR: Failed to load glTF "s + filePath.string());
+      return;
+    }
+
+    auto modelName = model.meshes[0u].name;
+    const tinygltf::Mesh &mesh = model.meshes[0u];
+    const tinygltf::Primitive &primitive = mesh.primitives[0u];
+
+    static const std::string variantsExtension = "KHR_materials_variants";
+    std::vector<std::pair<std::string, int>> variants;
+    auto modelVariantsIt = model.extensions.find(variantsExtension);
+    const bool hasVariants = modelVariantsIt != model.extensions.end();
+
+    if (hasVariants) {
+      if (!modelVariantsIt->second.IsObject()) {
+        SysError::setError("ERROR: Invalid KHR_materials_variants extension in glTF "s + filePath.string());
+        return;
+      }
+      const tinygltf::Value &variantsValue = modelVariantsIt->second.Get("variants");
+      if (!variantsValue.IsArray() || variantsValue.ArrayLen() == 0) {
+        SysError::setError("ERROR: Invalid KHR_materials_variants extension in glTF "s + filePath.string());
+        return;
+      }
+
+      auto primitiveVariantsIt = primitive.extensions.find(variantsExtension);
+      for (size_t variantIdx = 0; variantIdx < variantsValue.ArrayLen(); ++variantIdx) {
+        const tinygltf::Value &variantValue = variantsValue.Get(variantIdx);
+        if (!variantValue.IsObject()) {
+          SysError::setError("ERROR: Invalid glTF variant in "s + filePath.string());
+          return;
+        }
+        const tinygltf::Value &variantNameValue = variantValue.Get("name");
+        std::string variantName = variantNameValue.IsString() && !variantNameValue.Get<std::string>().empty()
+          ? variantNameValue.Get<std::string>()
+          : "variant_"s + std::to_string(variantIdx);
+        int materialIdx = primitive.material;
+
+        if (primitiveVariantsIt != primitive.extensions.end()) {
+          if (!primitiveVariantsIt->second.IsObject()) {
+            SysError::setError("ERROR: Invalid KHR_materials_variants mappings in glTF "s + filePath.string());
+            return;
+          }
+          const tinygltf::Value &mappingsValue = primitiveVariantsIt->second.Get("mappings");
+          if (!mappingsValue.IsArray()) {
+            SysError::setError("ERROR: Invalid KHR_materials_variants mappings in glTF "s + filePath.string());
+            return;
+          }
+
+          for (size_t mappingIdx = 0; mappingIdx < mappingsValue.ArrayLen(); ++mappingIdx) {
+            const tinygltf::Value &mappingValue = mappingsValue.Get(mappingIdx);
+            if (!mappingValue.IsObject()) {
+              SysError::setError("ERROR: Invalid KHR_materials_variants mapping in glTF "s + filePath.string());
+              return;
+            }
+            const tinygltf::Value &mappingVariants = mappingValue.Get("variants");
+            if (!mappingVariants.IsArray()) {
+              SysError::setError("ERROR: Invalid KHR_materials_variants mapping variants in glTF "s + filePath.string());
+              return;
+            }
+
+            bool materialMapped = false;
+            for (size_t mappedVariantIdx = 0; mappedVariantIdx < mappingVariants.ArrayLen(); ++mappedVariantIdx) {
+              const tinygltf::Value &mappedVariant = mappingVariants.Get(mappedVariantIdx);
+              if (!mappedVariant.IsInt()) {
+                SysError::setError("ERROR: Invalid variant index in glTF "s + filePath.string());
+                return;
+              }
+              const int mappedVariantIndex = mappedVariant.GetNumberAsInt();
+              if (mappedVariantIndex < 0 || mappedVariantIndex >= static_cast<int>(variantsValue.ArrayLen())) {
+                SysError::setError("ERROR: Variant index out of range in glTF "s + filePath.string());
+                return;
+              }
+              if (mappedVariantIndex == static_cast<int>(variantIdx)) {
+                const tinygltf::Value &mappedMaterial = mappingValue.Get("material");
+                if (!mappedMaterial.IsInt()) {
+                  SysError::setError("ERROR: Invalid material mapping for glTF variant "s + variantName);
+                  return;
+                }
+                const int mappedMaterialIdx = mappedMaterial.GetNumberAsInt();
+                if (mappedMaterialIdx < 0 || mappedMaterialIdx >= static_cast<int>(model.materials.size())) {
+                  SysError::setError("ERROR: Material index out of range for glTF variant "s + variantName);
+                  return;
+                }
+                materialIdx = mappedMaterialIdx;
+                materialMapped = true;
+                break;
+              }
+            }
+            if (materialMapped) {
+              break;
+            }
+          }
+        }
+
+        variants.emplace_back(std::move(variantName), materialIdx);
+      }
+    } else {
+      variants.emplace_back(std::string{}, primitive.material);
     }
 
     GLuint vao = bindModel(model);
-    auto modelName = model.meshes[0u].name;
-    GLsizei nvertex = static_cast<GLsizei>(model.accessors[static_cast<unsigned>(model.meshes[0u].primitives[0u].indices)].count);
+    GLsizei nvertex = static_cast<GLsizei>(model.accessors[static_cast<unsigned>(primitive.indices)].count);
     uint64_t modelId = modelStore->storeModel(vao, nvertex);
 
-    GLenum  mode = static_cast<GLenum>(model.meshes[0u].primitives[0u].mode);
-    GLenum  type = static_cast<GLenum>(model.accessors[static_cast<unsigned>(model.meshes[0u].primitives[0u].indices)].componentType);
+    GLenum  mode = static_cast<GLenum>(primitive.mode);
+    GLenum  type = static_cast<GLenum>(model.accessors[static_cast<unsigned>(primitive.indices)].componentType);
     char* off = 0;
-    off += model.accessors[static_cast<unsigned>(model.meshes[0u].primitives[0u].indices)].byteOffset;
+    off += model.accessors[static_cast<unsigned>(primitive.indices)].byteOffset;
     const GLvoid* offset = off;
     dict->insert("model."s + modelName, modelId);
-    GLuint texId = bindTextures(model);
 
-    // TODO This name will be replaced for another name extracted from a model sheet.
-    graphicsStore->insert("graphics."s + modelName, std::make_shared<OGLGraphics>(OGLGraphics{vao, texId, mode, nvertex, type, offset}));
+    std::map<int, GLuint> textureIds;
+    for (size_t variantIdx = 0; variantIdx < variants.size(); ++variantIdx) {
+      const auto &[variantName, materialIdx] = variants[variantIdx];
+      int textureIdx = model.textures.empty() ? -1 : 0;
+      if (materialIdx >= 0) {
+        if (materialIdx >= static_cast<int>(model.materials.size())) {
+          SysError::setError("ERROR: Invalid material index for glTF variant "s + variantName);
+          continue;
+        }
+        const int materialTextureIdx = model.materials[static_cast<unsigned>(materialIdx)]
+          .pbrMetallicRoughness.baseColorTexture.index;
+        if (materialTextureIdx >= 0) {
+          textureIdx = materialTextureIdx;
+        }
+      }
+
+      auto textureIt = textureIds.find(textureIdx);
+      if (textureIt == textureIds.end()) {
+        textureIt = textureIds.emplace(textureIdx, bindTextures(model, textureIdx)).first;
+      }
+      const GLuint texId = textureIt->second;
+      auto graphics = std::make_shared<OGLGraphics>(OGLGraphics{vao, texId, mode, nvertex, type, offset});
+
+      if (hasVariants) {
+        graphicsStore->insert("graphics."s + modelName + "."s + variantName, graphics);
+        if (variantIdx == 0u) {
+          graphicsStore->insert("graphics."s + modelName, graphics);
+        }
+      } else {
+        graphicsStore->insert("graphics."s + modelName, graphics);
+      }
+    }
   }
 
   GLuint GlTFResourceLoader::bindModel(tinygltf::Model &model) {
@@ -173,13 +300,16 @@ namespace zbe {
   // return vbos;
   }  // bindMesh
 
-  GLuint GlTFResourceLoader::bindTextures(tinygltf::Model &model) {
+  GLuint GlTFResourceLoader::bindTextures(tinygltf::Model &model, int textureIdx) {
     using namespace std::string_literals;
-    if (model.textures.size() > 0) {
-      // fixme: Use material's baseColor
-      tinygltf::Texture &tex = model.textures[0];
+    if (textureIdx >= 0 && textureIdx < static_cast<int>(model.textures.size())) {
+      tinygltf::Texture &tex = model.textures[static_cast<unsigned>(textureIdx)];
 
       if (tex.source > -1) {
+        if (tex.source >= static_cast<int>(model.images.size())) {
+          SysError::setError("ERROR: Invalid image index in glTF texture.");
+          return 0;
+        }
 
         GLuint texid;
         glGenTextures(1, &texid);
@@ -227,6 +357,8 @@ namespace zbe {
         dict->insert("texture."s + textureName, textureId);
         return texid;
       }  // if tex.source
+    } else if (textureIdx >= 0) {
+      SysError::setError("ERROR: Invalid texture index in glTF material.");
     }  // if model.textures.size
     return 0;
   }  // bindTextures

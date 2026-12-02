@@ -109,7 +109,7 @@ private:
 
   void bindMesh(std::vector<GLuint>& vbos, tinygltf::Model &model, /*tinygltf::Mesh &mesh*/ int meshIdx);
 
-  GLuint bindTextures(tinygltf::Model &model);
+  GLuint bindTextures(tinygltf::Model &model, int textureIdx);
 
 // void bindMaterials(tinygltf::Model &model) {
 //   // Por ahora solo busca en el material de la primera primitiva la textura base
