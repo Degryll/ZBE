@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +12,6 @@
 #include <limits>
 #include <map>
 #include <random>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -68,6 +68,10 @@ class ZandBokzGenerator {
     double goalTunnelZ = 1.5;
     // Modelos elegibles para representar ambos triangulos de cada cuadrado.
     std::vector<std::string> triangleModels{"Triangulo"};
+    // exact minimiza cuadrados; greedy prioriza rapidez; auto aplica el limite configurado.
+    std::string squarePartitionMode = "exact";
+    // Maximo de celdas ocupadas por componente para usar exact en modo auto.
+    int exactPartitionMaxCells = 64;
   };
 
   static CaveGenerationParameters loadConfiguration(const std::filesystem::path& url) {
@@ -110,7 +114,10 @@ class ZandBokzGenerator {
     loadIfPresent("mainTunnelYFrequency", parameters.mainTunnelYFrequency);
     loadIfPresent("goalTunnelZ", parameters.goalTunnelZ);
     loadIfPresent("triangleModels", parameters.triangleModels);
+    loadIfPresent("squarePartitionMode", parameters.squarePartitionMode);
+    loadIfPresent("exactPartitionMaxCells", parameters.exactPartitionMaxCells);
     validateTriangleModels(parameters);
+    validateSquarePartitionSettings(parameters);
     return parameters;
   }
 
@@ -140,12 +147,24 @@ class ZandBokzGenerator {
     int row;
     int column;
     int size;
-    std::vector<std::size_t> cells;
   };
 
   struct SquareSolution {
     std::size_t count;
-    std::size_t candidateIndex;
+    SquareCandidate firstSquare;
+  };
+
+  struct FaceMask {
+    int rows = 0;
+    int columns = 0;
+    std::size_t cellCount = 0;
+    std::vector<std::uint64_t> words;
+  };
+
+  struct FaceComponent {
+    int rowOffset;
+    int columnOffset;
+    FaceMask cells;
   };
 
   static void validateTriangleModels(const CaveGenerationParameters& parameters) {
@@ -153,6 +172,19 @@ class ZandBokzGenerator {
         || std::any_of(parameters.triangleModels.begin(), parameters.triangleModels.end(),
                        [](const std::string& model) { return model.empty(); })) {
       throw std::invalid_argument("triangleModels debe contener al menos un nombre de modelo.");
+    }
+  }
+
+  static void validateSquarePartitionSettings(const CaveGenerationParameters& parameters) {
+    if (parameters.squarePartitionMode != "exact"
+        && parameters.squarePartitionMode != "greedy"
+        && parameters.squarePartitionMode != "auto") {
+      throw std::invalid_argument(
+          "squarePartitionMode debe ser 'exact', 'greedy' o 'auto'."
+      );
+    }
+    if (parameters.exactPartitionMaxCells < 0) {
+      throw std::invalid_argument("exactPartitionMaxCells no puede ser negativo.");
     }
   }
 
@@ -457,245 +489,437 @@ class ZandBokzGenerator {
 
   static std::size_t faceCellIndex(int row, int column, int columnCount) {
     return static_cast<std::size_t>(row) * static_cast<std::size_t>(columnCount)
-          + static_cast<std::size_t>(column);
+        + static_cast<std::size_t>(column);
   }
 
-  static std::string encodeRemainingCells(const std::vector<std::uint8_t>& remaining) {
+  static bool maskContains(const std::vector<std::uint64_t>& mask, std::size_t cell) {
+    return (mask[cell / 64] & (std::uint64_t{1} << (cell % 64))) != 0;
+  }
+
+  static void setMaskCell(std::vector<std::uint64_t>& mask, std::size_t cell) {
+    mask[cell / 64] |= std::uint64_t{1} << (cell % 64);
+  }
+
+  static void clearMaskCell(std::vector<std::uint64_t>& mask, std::size_t cell) {
+    mask[cell / 64] &= ~(std::uint64_t{1} << (cell % 64));
+  }
+
+  static std::string encodeMask(const std::vector<std::uint64_t>& mask) {
     std::string key;
-    key.reserve(remaining.size());
-    for (const std::uint8_t cell : remaining) {
-        key.push_back(static_cast<char>(cell));
+    key.reserve(mask.size() * sizeof(std::uint64_t));
+    for (const std::uint64_t word : mask) {
+      key.append(reinterpret_cast<const char*>(&word), sizeof(word));
     }
     return key;
   }
 
-  static std::size_t squareCountLowerBound(
-      const std::vector<std::uint8_t>& remaining,
-      const std::vector<SquareCandidate>& candidates) {
-    std::size_t remainingCellCount = 0;
-    for (const std::uint8_t cell : remaining) {
-      remainingCellCount += static_cast<std::size_t>(cell != 0);
+  static std::size_t countMaskCells(const std::vector<std::uint64_t>& mask) {
+    std::size_t count = 0;
+    for (const std::uint64_t word : mask) {
+      count += static_cast<std::size_t>(std::popcount(word));
     }
-    if (remainingCellCount == 0) {
-      return 0;
-    }
+    return count;
+  }
 
-    std::size_t largestSquareArea = 0;
-    for (const SquareCandidate& candidate : candidates) {
-      const bool fits = std::all_of(
-          candidate.cells.begin(), candidate.cells.end(),
-          [&remaining](std::size_t cell) { return remaining[cell] != 0; }
-      );
-      if (fits) {
-        largestSquareArea = std::max(largestSquareArea, candidate.cells.size());
+  static bool squareFits(const std::vector<std::uint64_t>& mask, int columnCount,
+                         int row, int column, int size) {
+    for (int squareRow = row; squareRow < row + size; ++squareRow) {
+      for (int squareColumn = column; squareColumn < column + size; ++squareColumn) {
+        if (!maskContains(mask, faceCellIndex(squareRow, squareColumn, columnCount))) {
+          return false;
+        }
       }
     }
-    if (largestSquareArea == 0) {
-      return std::numeric_limits<std::size_t>::max();
-    }
-    return (remainingCellCount + largestSquareArea - 1) / largestSquareArea;
+    return true;
   }
 
-  static std::vector<SquareCandidate> buildSquareCandidates(
-        const std::set<std::pair<int, int>>& faceCells, int rowCount, int columnCount,
-        std::vector<std::uint8_t>& remaining,
-        std::vector<std::vector<std::size_t>>& candidatesByCell) {
-    const std::size_t cellCount =
-          static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(columnCount);
-    remaining.assign(cellCount, 0);
-    candidatesByCell.resize(cellCount);
-    for (const auto& [row, column] : faceCells) {
-        remaining[faceCellIndex(row, column, columnCount)] = 1;
+  static void clearSquare(std::vector<std::uint64_t>& mask, int columnCount,
+                          const SquareCandidate& square) {
+    for (int row = square.row; row < square.row + square.size; ++row) {
+      for (int column = square.column; column < square.column + square.size; ++column) {
+        clearMaskCell(mask, faceCellIndex(row, column, columnCount));
+      }
     }
+  }
 
-    std::vector<SquareCandidate> candidates;
+  template<typename Visitor>
+  static std::size_t visitSquaresContaining(
+      const std::vector<std::uint64_t>& mask, int rowCount, int columnCount,
+      int targetRow, int targetColumn, Visitor&& visitor) {
+    std::size_t count = 0;
     for (int size = std::min(rowCount, columnCount); size >= 1; --size) {
-        for (int row = 0; row <= rowCount - size; ++row) {
-          for (int column = 0; column <= columnCount - size; ++column) {
-            SquareCandidate candidate{row, column, size, {}};
-            bool isCovered = true;
-            for (int squareRow = row; squareRow < row + size && isCovered; ++squareRow) {
-              for (int squareColumn = column; squareColumn < column + size; ++squareColumn) {
-                const std::size_t cell =
-                    faceCellIndex(squareRow, squareColumn, columnCount);
-                if (remaining[cell] == 0) {
-                  isCovered = false;
-                  break;
-                }
-                candidate.cells.push_back(cell);
-              }
+      const int firstRow = std::max(0, targetRow - size + 1);
+      const int lastRow = std::min(targetRow, rowCount - size);
+      const int firstColumn = std::max(0, targetColumn - size + 1);
+      const int lastColumn = std::min(targetColumn, columnCount - size);
+      for (int row = firstRow; row <= lastRow; ++row) {
+        for (int column = firstColumn; column <= lastColumn; ++column) {
+          if (squareFits(mask, columnCount, row, column, size)) {
+            ++count;
+            if (!visitor(SquareCandidate{row, column, size})) {
+              return count;
             }
-            if (!isCovered) {
-              continue;
-            }
-
-            const std::size_t candidateIndex = candidates.size();
-            for (const std::size_t cell : candidate.cells) {
-              candidatesByCell[cell].push_back(candidateIndex);
-            }
-            candidates.push_back(std::move(candidate));
           }
         }
+      }
     }
-    return candidates;
+    return count;
   }
 
-  // Busca la particion exacta minima, priorizando la celda con menos opciones.
-  static SquareSolution solveSquarePartition(
-        const std::vector<std::uint8_t>& remaining,
-        const std::vector<SquareCandidate>& candidates,
-        const std::vector<std::vector<std::size_t>>& candidatesByCell,
-        std::unordered_map<std::string, SquareSolution>& memo) {
-    const std::string key = encodeRemainingCells(remaining);
-    const auto cached = memo.find(key);
-    if (cached != memo.end()) {
-        return cached->second;
-    }
-
-    const std::size_t noCandidate = std::numeric_limits<std::size_t>::max();
-    std::size_t selectedCell = noCandidate;
-    std::size_t fewestOptions = noCandidate;
-    for (std::size_t cell = 0; cell < remaining.size(); ++cell) {
-        if (remaining[cell] == 0) {
+  static std::size_t countConnectedComponents(
+      const std::vector<std::uint64_t>& mask, int rowCount, int columnCount) {
+    std::vector<std::uint8_t> visited(
+        static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(columnCount), 0
+    );
+    std::vector<std::size_t> pending;
+    std::size_t components = 0;
+    for (int row = 0; row < rowCount; ++row) {
+      for (int column = 0; column < columnCount; ++column) {
+        const std::size_t start = faceCellIndex(row, column, columnCount);
+        if (!maskContains(mask, start) || visited[start] != 0) {
           continue;
         }
 
-        std::size_t availableOptions = 0;
-        for (const std::size_t candidateIndex : candidatesByCell[cell]) {
-          const SquareCandidate& candidate = candidates[candidateIndex];
-          const bool fits = std::all_of(
-              candidate.cells.begin(), candidate.cells.end(),
-              [&remaining](std::size_t candidateCell) {
-                return remaining[candidateCell] != 0;
-              }
-          );
-          if (fits) {
-            ++availableOptions;
+        ++components;
+        pending.clear();
+        pending.push_back(start);
+        visited[start] = 1;
+        for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+          const std::size_t cell = pending[cursor];
+          const int currentRow = static_cast<int>(cell / static_cast<std::size_t>(columnCount));
+          const int currentColumn = static_cast<int>(cell % static_cast<std::size_t>(columnCount));
+          const std::array<std::pair<int, int>, 4> neighbors{{
+              {currentRow - 1, currentColumn},
+              {currentRow + 1, currentColumn},
+              {currentRow, currentColumn - 1},
+              {currentRow, currentColumn + 1}
+          }};
+          for (const auto& [neighborRow, neighborColumn] : neighbors) {
+            if (neighborRow < 0 || neighborRow >= rowCount
+                || neighborColumn < 0 || neighborColumn >= columnCount) {
+              continue;
+            }
+            const std::size_t neighbor =
+                faceCellIndex(neighborRow, neighborColumn, columnCount);
+            if (maskContains(mask, neighbor) && visited[neighbor] == 0) {
+              visited[neighbor] = 1;
+              pending.push_back(neighbor);
+            }
           }
         }
-        if (availableOptions < fewestOptions) {
-          selectedCell = cell;
-          fewestOptions = availableOptions;
+      }
+    }
+    return components;
+  }
+
+  static std::size_t squareCountLowerBound(
+      const std::vector<std::uint64_t>& remaining, int rowCount, int columnCount) {
+    const std::size_t cellCount = countMaskCells(remaining);
+    if (cellCount == 0) {
+      return 0;
+    }
+
+    std::vector<int> previous(static_cast<std::size_t>(columnCount) + 1, 0);
+    std::vector<int> current(static_cast<std::size_t>(columnCount) + 1, 0);
+    int largestSide = 0;
+    for (int row = 1; row <= rowCount; ++row) {
+      std::fill(current.begin(), current.end(), 0);
+      for (int column = 1; column <= columnCount; ++column) {
+        const std::size_t columnIndex = static_cast<std::size_t>(column);
+        if (maskContains(remaining, faceCellIndex(row - 1, column - 1, columnCount))) {
+          current[columnIndex] = 1 + std::min({
+              current[columnIndex - 1], previous[columnIndex], previous[columnIndex - 1]
+          });
+          largestSide = std::max(largestSide, current[columnIndex]);
+        }
+      }
+      previous.swap(current);
+    }
+
+    const std::size_t largestSquareArea =
+        static_cast<std::size_t>(largestSide) * static_cast<std::size_t>(largestSide);
+    const std::size_t areaBound = (cellCount + largestSquareArea - 1) / largestSquareArea;
+    return std::max(areaBound, countConnectedComponents(remaining, rowCount, columnCount));
+  }
+
+  static SquareSolution greedySquareSolution(
+      std::vector<std::uint64_t> remaining, int rowCount, int columnCount) {
+    SquareSolution solution{0, SquareCandidate{0, 0, 0}};
+    for (int row = 0; row < rowCount; ++row) {
+      for (int column = 0; column < columnCount; ++column) {
+        if (!maskContains(remaining, faceCellIndex(row, column, columnCount))) {
+          continue;
+        }
+        const int maxSize = std::min(rowCount - row, columnCount - column);
+        int size = maxSize;
+        while (size > 1 && !squareFits(remaining, columnCount, row, column, size)) {
+          --size;
+        }
+        const SquareCandidate square{row, column, size};
+        if (solution.count == 0) {
+          solution.firstSquare = square;
+        }
+        ++solution.count;
+        clearSquare(remaining, columnCount, square);
+      }
+    }
+    if (solution.count == 0) {
+      solution.firstSquare = SquareCandidate{0, 0, 0};
+    }
+    return solution;
+  }
+
+  // Busca la particion exacta con candidatos perezosos y una cota voraz inicial.
+  static SquareSolution solveSquarePartition(
+      const std::vector<std::uint64_t>& remaining, int rowCount, int columnCount,
+      std::unordered_map<std::string, SquareSolution>& memo) {
+    const std::string key = encodeMask(remaining);
+    const auto cached = memo.find(key);
+    if (cached != memo.end()) {
+      return cached->second;
+    }
+
+    if (countMaskCells(remaining) == 0) {
+      const SquareSolution complete{0, SquareCandidate{0, 0, 0}};
+      memo.emplace(key, complete);
+      return complete;
+    }
+
+    int selectedRow = -1;
+    int selectedColumn = -1;
+    std::size_t fewestOptions = std::numeric_limits<std::size_t>::max();
+    for (int row = 0; row < rowCount; ++row) {
+      for (int column = 0; column < columnCount; ++column) {
+        if (!maskContains(remaining, faceCellIndex(row, column, columnCount))) {
+          continue;
+        }
+        const std::size_t options = visitSquaresContaining(
+            remaining, rowCount, columnCount, row, column,
+            [](const SquareCandidate&) { return true; }
+        );
+        if (options < fewestOptions) {
+          selectedRow = row;
+          selectedColumn = column;
+          fewestOptions = options;
           if (fewestOptions == 1) {
             break;
           }
         }
+      }
+      if (fewestOptions == 1) {
+        break;
+      }
     }
 
-    if (selectedCell == noCandidate) {
-        const SquareSolution complete{0, noCandidate};
-        memo.emplace(key, complete);
-        return complete;
-    }
-    if (fewestOptions == 0) {
-        const SquareSolution impossible{noCandidate, noCandidate};
-        memo.emplace(key, impossible);
-        return impossible;
+    SquareSolution best = greedySquareSolution(remaining, rowCount, columnCount);
+    const std::size_t lowerBound = squareCountLowerBound(remaining, rowCount, columnCount);
+    if (best.count == lowerBound) {
+      memo.emplace(key, best);
+      return best;
     }
 
-    SquareSolution best{noCandidate, noCandidate};
-    for (const std::size_t candidateIndex : candidatesByCell[selectedCell]) {
-        const SquareCandidate& candidate = candidates[candidateIndex];
-        const bool fits = std::all_of(
-            candidate.cells.begin(), candidate.cells.end(),
-            [&remaining](std::size_t candidateCell) {
-              return remaining[candidateCell] != 0;
-            }
-        );
-        if (!fits) {
-          continue;
+    std::vector<SquareCandidate> candidates;
+    visitSquaresContaining(
+        remaining, rowCount, columnCount, selectedRow, selectedColumn,
+        [&candidates](const SquareCandidate& square) {
+          candidates.push_back(square);
+          return true;
         }
+    );
+    for (const SquareCandidate& candidate : candidates) {
+      std::vector<std::uint64_t> nextRemaining = remaining;
+      clearSquare(nextRemaining, columnCount, candidate);
+      const std::size_t nextLowerBound =
+          squareCountLowerBound(nextRemaining, rowCount, columnCount);
+      if (nextLowerBound == std::numeric_limits<std::size_t>::max()
+          || nextLowerBound >= best.count - 1) {
+        continue;
+      }
 
-        std::vector<std::uint8_t> nextRemaining = remaining;
-        for (const std::size_t candidateCell : candidate.cells) {
-          nextRemaining[candidateCell] = 0;
-        }
-        if (best.count != noCandidate) {
-          const std::size_t lowerBound = squareCountLowerBound(nextRemaining, candidates);
-          if (lowerBound == noCandidate || lowerBound >= best.count - 1) {
-            continue;
-          }
-        }
-        const SquareSolution subSolution =
-            solveSquarePartition(nextRemaining, candidates, candidatesByCell, memo);
-        if (subSolution.count != noCandidate && subSolution.count + 1 < best.count) {
-          best = {subSolution.count + 1, candidateIndex};
-        }
-        if (best.count == 1) {
-          break;
-        }
+      const SquareSolution subSolution =
+          solveSquarePartition(nextRemaining, rowCount, columnCount, memo);
+      if (subSolution.count != std::numeric_limits<std::size_t>::max()
+          && subSolution.count + 1 < best.count) {
+        best = {subSolution.count + 1, candidate};
+      }
+      if (best.count == lowerBound) {
+        break;
+      }
     }
 
     memo.emplace(key, best);
     return best;
   }
 
-  static std::vector<SquareCandidate> minimumSquarePartition(
-        const std::set<std::pair<int, int>>& faceCells, int rowCount, int columnCount) {
-    std::vector<std::uint8_t> remaining;
-    std::vector<std::vector<std::size_t>> candidatesByCell;
-    const std::vector<SquareCandidate> candidates = buildSquareCandidates(
-          faceCells, rowCount, columnCount, remaining, candidatesByCell
-    );
+  static std::vector<SquareCandidate> minimumSquarePartition(const FaceMask& face) {
     std::unordered_map<std::string, SquareSolution> memo;
+    std::vector<std::uint64_t> remaining = face.words;
     const SquareSolution solution =
-          solveSquarePartition(remaining, candidates, candidatesByCell, memo);
-    if (solution.count == std::numeric_limits<std::size_t>::max()) {
-        throw std::runtime_error("No se pudo particionar una superficie de la caverna.");
-    }
-
+        solveSquarePartition(remaining, face.rows, face.columns, memo);
     std::vector<SquareCandidate> partition;
-    while (std::any_of(remaining.begin(), remaining.end(),
-                         [](std::uint8_t cell) { return cell != 0; })) {
-        const SquareSolution step = memo.at(encodeRemainingCells(remaining));
-        const SquareCandidate& candidate = candidates.at(step.candidateIndex);
-        partition.push_back(candidate);
-        for (const std::size_t cell : candidate.cells) {
-          remaining[cell] = 0;
+    while (countMaskCells(remaining) != 0) {
+      const SquareSolution step =
+          solveSquarePartition(remaining, face.rows, face.columns, memo);
+      partition.push_back(step.firstSquare);
+      clearSquare(remaining, face.columns, step.firstSquare);
+    }
+    if (partition.size() != solution.count) {
+      throw std::runtime_error("La particion exacta de cuadrados no es consistente.");
+    }
+    return partition;
+  }
+
+  static std::vector<SquareCandidate> greedySquarePartition(const FaceMask& face) {
+    std::vector<std::uint64_t> remaining = face.words;
+    std::vector<SquareCandidate> partition;
+    for (int row = 0; row < face.rows; ++row) {
+      for (int column = 0; column < face.columns; ++column) {
+        if (!maskContains(remaining, faceCellIndex(row, column, face.columns))) {
+          continue;
         }
+        int size = std::min(face.rows - row, face.columns - column);
+        while (size > 1 && !squareFits(remaining, face.columns, row, column, size)) {
+          --size;
+        }
+        const SquareCandidate square{row, column, size};
+        partition.push_back(square);
+        clearSquare(remaining, face.columns, square);
+      }
+    }
+    return partition;
+  }
+
+  static std::vector<FaceComponent> splitFaceComponents(const FaceMask& face) {
+    std::vector<std::uint8_t> visited(face.cellCount, 0);
+    std::vector<std::size_t> pending;
+    std::vector<FaceComponent> components;
+    for (int row = 0; row < face.rows; ++row) {
+      for (int column = 0; column < face.columns; ++column) {
+        const std::size_t start = faceCellIndex(row, column, face.columns);
+        if (!maskContains(face.words, start) || visited[start] != 0) {
+          continue;
+        }
+
+        int minRow = row;
+        int maxRow = row;
+        int minColumn = column;
+        int maxColumn = column;
+        pending.clear();
+        pending.push_back(start);
+        visited[start] = 1;
+        for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+          const std::size_t cell = pending[cursor];
+          const int currentRow = static_cast<int>(cell / static_cast<std::size_t>(face.columns));
+          const int currentColumn = static_cast<int>(cell % static_cast<std::size_t>(face.columns));
+          minRow = std::min(minRow, currentRow);
+          maxRow = std::max(maxRow, currentRow);
+          minColumn = std::min(minColumn, currentColumn);
+          maxColumn = std::max(maxColumn, currentColumn);
+          const std::array<std::pair<int, int>, 4> neighbors{{
+              {currentRow - 1, currentColumn},
+              {currentRow + 1, currentColumn},
+              {currentRow, currentColumn - 1},
+              {currentRow, currentColumn + 1}
+          }};
+          for (const auto& [neighborRow, neighborColumn] : neighbors) {
+            if (neighborRow < 0 || neighborRow >= face.rows
+                || neighborColumn < 0 || neighborColumn >= face.columns) {
+              continue;
+            }
+            const std::size_t neighbor =
+                faceCellIndex(neighborRow, neighborColumn, face.columns);
+            if (maskContains(face.words, neighbor) && visited[neighbor] == 0) {
+              visited[neighbor] = 1;
+              pending.push_back(neighbor);
+            }
+          }
+        }
+
+        FaceComponent component{
+            minRow, minColumn,
+            FaceMask{
+                maxRow - minRow + 1,
+                maxColumn - minColumn + 1,
+                static_cast<std::size_t>(maxRow - minRow + 1)
+                    * static_cast<std::size_t>(maxColumn - minColumn + 1),
+                {}
+            }
+        };
+        component.cells.words.assign((component.cells.cellCount + 63) / 64, 0);
+        for (const std::size_t cell : pending) {
+          const int componentRow =
+              static_cast<int>(cell / static_cast<std::size_t>(face.columns)) - minRow;
+          const int componentColumn =
+              static_cast<int>(cell % static_cast<std::size_t>(face.columns)) - minColumn;
+          setMaskCell(
+              component.cells.words,
+              faceCellIndex(componentRow, componentColumn, component.cells.columns)
+          );
+        }
+        components.push_back(std::move(component));
+      }
+    }
+    return components;
+  }
+
+  static std::vector<SquareCandidate> partitionFaceCells(
+      const FaceMask& face, const CaveGenerationParameters& parameters) {
+    std::vector<SquareCandidate> partition;
+    const std::vector<FaceComponent> components = splitFaceComponents(face);
+    for (const FaceComponent& component : components) {
+      const std::size_t componentCellCount = countMaskCells(component.cells.words);
+      const bool exceedsExactLimit =
+          componentCellCount > static_cast<std::size_t>(parameters.exactPartitionMaxCells);
+      if (parameters.squarePartitionMode == "auto" && exceedsExactLimit) {
+        SPDLOG_INFO(
+            "Componente de superficie con {} celdas supera exactPartitionMaxCells={}."
+            " Se usara la particion greedy.",
+            componentCellCount, parameters.exactPartitionMaxCells
+        );
+      }
+      const bool useExact = parameters.squarePartitionMode == "exact"
+          || (parameters.squarePartitionMode == "auto"
+              && !exceedsExactLimit);
+      std::vector<SquareCandidate> componentPartition = useExact
+          ? minimumSquarePartition(component.cells)
+          : greedySquarePartition(component.cells);
+      for (SquareCandidate& square : componentPartition) {
+        square.row += component.rowOffset;
+        square.column += component.columnOffset;
+        partition.push_back(square);
+      }
     }
     return partition;
   }
 
   static void addExposedFace(
-        std::map<std::pair<int, int>, std::set<std::pair<int, int>>>& faceGroups,
-        int orientation, int plane, int row, int column) {
-    faceGroups[{orientation, plane}].insert({row, column});
+      std::map<std::pair<int, int>, FaceMask>& faceGroups,
+      int orientation, int plane, int rowCount, int columnCount, int row, int column) {
+    FaceMask& face = faceGroups[{orientation, plane}];
+    if (face.words.empty()) {
+      face.rows = rowCount;
+      face.columns = columnCount;
+      face.cellCount =
+          static_cast<std::size_t>(rowCount) * static_cast<std::size_t>(columnCount);
+      face.words.assign((face.cellCount + 63) / 64, 0);
+    }
+    setMaskCell(face.words, faceCellIndex(row, column, columnCount));
   }
 
   static void appendFaceSquares(
         nlohmann::ordered_json& triangles, int orientation, int plane,
-        const std::set<std::pair<int, int>>& faceCells,
+        const FaceMask& face,
         const CaveGenerationParameters& parameters,
         std::mt19937& modelRandom) {
-    int rowCount;
-    int columnCount;
-    switch (orientation) {
-        case 0:
-        case 1:
-          rowCount = parameters.gridY;
-          columnCount = parameters.gridZ;
-          break;
-        case 2:
-        case 3:
-          rowCount = parameters.gridX;
-          columnCount = parameters.gridZ;
-          break;
-        default:
-          rowCount = parameters.gridX;
-          columnCount = parameters.gridY;
-          break;
-    }
-
     const std::vector<SquareCandidate> partition =
-          minimumSquarePartition(faceCells, rowCount, columnCount);
+          partitionFaceCells(face, parameters);
     const double halfPi = std::acos(-1.0) * 0.5;
     const double voxelSize = parameters.voxelSize;
     for (const SquareCandidate& square : partition) {
         const double rowCenter =
-            (square.row + (square.size - 1) * 0.5 - (rowCount - 1) * 0.5) * voxelSize;
+            (square.row + (square.size - 1) * 0.5 - (face.rows - 1) * 0.5) * voxelSize;
         const double columnCenter =
-            (square.column + (square.size - 1) * 0.5 - (columnCount - 1) * 0.5) * voxelSize;
+            (square.column + (square.size - 1) * 0.5 - (face.columns - 1) * 0.5) * voxelSize;
         double x;
         double y;
         double z;
@@ -753,41 +977,73 @@ class ZandBokzGenerator {
         const std::filesystem::path& platformsOutputPath,
         const std::filesystem::path& goalOutputPath) {
       validateTriangleModels(parameters);
+      validateSquarePartitionSettings(parameters);
       const ValueNoise3D noise{seed};
       std::mt19937 modelRandom{seed};
       nlohmann::ordered_json triangles = nlohmann::ordered_json::array();
-      std::map<std::pair<int, int>, std::set<std::pair<int, int>>> faceGroups;
+      std::map<std::pair<int, int>, FaceMask> faceGroups;
       const std::size_t gridX = static_cast<std::size_t>(std::max(parameters.gridX, 0));
       const std::size_t gridY = static_cast<std::size_t>(std::max(parameters.gridY, 0));
       const std::size_t gridZ = static_cast<std::size_t>(std::max(parameters.gridZ, 0));
       const std::size_t voxelCount =
           gridX * gridY * gridZ;
+      std::vector<std::uint8_t> solidVoxels(voxelCount, 0);
+      const auto voxelIndex = [gridX, gridY](int x, int y, int z) {
+        return (static_cast<std::size_t>(z) * gridY + static_cast<std::size_t>(y)) * gridX
+            + static_cast<std::size_t>(x);
+      };
+
+      const std::string densityPhase = "Evaluacion de solidez de voxeles";
+      SPDLOG_INFO("Inicio de fase: {}", densityPhase);
       std::size_t processedVoxels = 0;
       std::size_t nextVoxelPercent = 10;
-
-      const std::string voxelPhase = "Analisis de voxeles y agrupacion de caras";
-      SPDLOG_INFO("Inicio de fase: {}", voxelPhase);
       for (int z = 0; z < parameters.gridZ; ++z) {
         for (int y = 0; y < parameters.gridY; ++y) {
           for (int x = 0; x < parameters.gridX; ++x) {
-            if (solidAt(x, y, z, noise, parameters)) {
-              if (!solidAt(x - 1, y, z, noise, parameters)) {
-                addExposedFace(faceGroups, 0, x, y, z);
+            solidVoxels[voxelIndex(x, y, z)] =
+                static_cast<std::uint8_t>(solidAt(x, y, z, noise, parameters));
+            ++processedVoxels;
+            logProgress(densityPhase, processedVoxels, voxelCount, nextVoxelPercent);
+          }
+        }
+      }
+      logProgress(densityPhase, processedVoxels, voxelCount, nextVoxelPercent);
+
+      const auto isSolid = [&solidVoxels, &voxelIndex, &parameters](
+          int x, int y, int z) {
+        if (x < 0 || x >= parameters.gridX
+            || y < 0 || y >= parameters.gridY
+            || z < 0 || z >= parameters.gridZ) {
+          return false;
+        }
+        return solidVoxels[voxelIndex(x, y, z)] != 0;
+      };
+
+      const std::string voxelPhase = "Agrupacion de caras expuestas en mascaras";
+      SPDLOG_INFO("Inicio de fase: {}", voxelPhase);
+      processedVoxels = 0;
+      nextVoxelPercent = 10;
+      for (int z = 0; z < parameters.gridZ; ++z) {
+        for (int y = 0; y < parameters.gridY; ++y) {
+          for (int x = 0; x < parameters.gridX; ++x) {
+            if (isSolid(x, y, z)) {
+              if (!isSolid(x - 1, y, z)) {
+                addExposedFace(faceGroups, 0, x, parameters.gridY, parameters.gridZ, y, z);
               }
-              if (!solidAt(x + 1, y, z, noise, parameters)) {
-                addExposedFace(faceGroups, 1, x + 1, y, z);
+              if (!isSolid(x + 1, y, z)) {
+                addExposedFace(faceGroups, 1, x + 1, parameters.gridY, parameters.gridZ, y, z);
               }
-              if (!solidAt(x, y - 1, z, noise, parameters)) {
-                addExposedFace(faceGroups, 2, y, x, z);
+              if (!isSolid(x, y - 1, z)) {
+                addExposedFace(faceGroups, 2, y, parameters.gridX, parameters.gridZ, x, z);
               }
-              if (!solidAt(x, y + 1, z, noise, parameters)) {
-                addExposedFace(faceGroups, 3, y + 1, x, z);
+              if (!isSolid(x, y + 1, z)) {
+                addExposedFace(faceGroups, 3, y + 1, parameters.gridX, parameters.gridZ, x, z);
               }
-              if (!solidAt(x, y, z - 1, noise, parameters)) {
-                addExposedFace(faceGroups, 4, z, x, y);
+              if (!isSolid(x, y, z - 1)) {
+                addExposedFace(faceGroups, 4, z, parameters.gridX, parameters.gridY, x, y);
               }
-              if (!solidAt(x, y, z + 1, noise, parameters)) {
-                addExposedFace(faceGroups, 5, z + 1, x, y);
+              if (!isSolid(x, y, z + 1)) {
+                addExposedFace(faceGroups, 5, z + 1, parameters.gridX, parameters.gridY, x, y);
               }
             }
             ++processedVoxels;
@@ -797,13 +1053,13 @@ class ZandBokzGenerator {
       }
       logProgress(voxelPhase, processedVoxels, voxelCount, nextVoxelPercent);
 
-      const std::string partitionPhase = "Particion exacta y emision de cuadrados";
+      const std::string partitionPhase = "Particion de componentes y emision de cuadrados";
       SPDLOG_INFO("Inicio de fase: {}", partitionPhase);
       std::size_t processedGroups = 0;
       std::size_t nextGroupPercent = 10;
-      for (const auto& [planeKey, faceCells] : faceGroups) {
+      for (const auto& [planeKey, face] : faceGroups) {
         appendFaceSquares(
-            triangles, planeKey.first, planeKey.second, faceCells, parameters, modelRandom
+            triangles, planeKey.first, planeKey.second, face, parameters, modelRandom
         );
         ++processedGroups;
         logProgress(partitionPhase, processedGroups, faceGroups.size(), nextGroupPercent);

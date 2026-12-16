@@ -1,13 +1,13 @@
 {
-  "gridX": 6,
-  "gridY": 6,
-  "gridZ": 6,
-  "voxelSize": 2000.0,
+  "gridX": 3,
+  "gridY": 3,
+  "gridZ": 3,
+  "voxelSize": 50.0,
   "noiseFrequency": 0.085,
   "noiseOctaves": 8,
   "noiseAmplitudeDecay": 0.5,
   "noiseFrequencyMultiplier": 2.0,
-  "solidThreshold": 0.52,
+  "solidThreshold": 0.12,
   "mainTunnelRadius": 3.2,
   "branchTunnelRadius": 1.8,
   "branchStartZ": 2.0,
@@ -19,5 +19,7 @@
   "mainTunnelXFrequency": 0.19,
   "mainTunnelYFrequency": 0.16,
   "goalTunnelZ": 1.5,
-  "triangleModels": ["TrianguloIsosceles", "TrianguloIsosceles.baldoRad", "TrianguloIsosceles.baldoPurple"]
+  "triangleModels": ["TrianguloIsosceles", "TrianguloIsosceles.baldoRad", "TrianguloIsosceles.baldoPurple"],
+  "squarePartitionMode": "auto",
+  "exactPartitionMaxCells": 128
 }
