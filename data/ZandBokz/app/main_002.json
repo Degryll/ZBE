@@ -61,9 +61,9 @@
     "pointAIdx" : 1310,
     "pointBIdx" : 1320,
     "pointCIdx" : 1330,
-    "lifespan" : 331072,
+    "lifespan" : 3310720,
     "bloodrestTime" : 6553,
-    "bloodburnTime" : 8192,
+    "bloodburnTime" : 32768,
     "fovIdx" : 3100,
     "targetIdx" : 3200,
     "upwardsIdx" : 3300,
@@ -76,7 +76,7 @@
     "yawTicket" :3800,
     "pitchCorrectionTicket" :3801,
     "camPitchTicket" :3900,
-    "bullet.speedIdx" : 4000,
+    "bullet.speedIdx" : 14000,
     "lifeSpanTHTicket" : 4100,
     "bloodfillerTHTicket" : 4101,
     "bloodburnerTHTicket" : 4102,
@@ -140,7 +140,7 @@
     "cam.fov" :{"type":"f", "value":90.0},
     "cam.scale" :{"type":"f", "value":50.0},
     "cam.znear" :{"type":"f", "value":1.0},
-    "cam.zfar" :{"type":"f", "value":15000.0},
+    "cam.zfar" :{"type":"f", "value":1500000.0},
     "cam.fovMin" :{"type":"f", "value":99.5},
     "cam.fovMax" :{"type":"f", "value":100.0},
     "cam.fovPeriod" :{"type":"i", "value":65536},
@@ -1271,8 +1271,6 @@
             "deactivatedlists" : {"zandbokz.iner2DList":"iner2DTicket"}
           }
         },
-
-
         {
           "factory" : "BehaviorEntityBldrFtry3V",
           "name" : "zandbokz.dropcastaña",
@@ -1579,7 +1577,7 @@
               "scaleIdx":[40.0]
             },
             "float": {
-              "sizeIdx":[40.0]
+              "sizeIdx":[10.0]
             }
           }
         },
@@ -3712,6 +3710,21 @@
             "daemon" : "zandbokz.toggleStyleEditorDaemon",
             "inputEventGenerator" : "zandbokz.inputEventGenerator",
             "key":"ZBEK_n"
+          }
+        },
+        {"factory": "TicketToggleDaemonFtry",
+          "name": "zandbokz.chorroDaemon",
+          "config" : {
+            "ticket" : "BehaviorsMD.zandbokz.masterShot.ticket",
+            "initialState" : false
+          }
+        },
+        {"factory": "DaemonIHFtry",
+          "name": "zandbokz.chorreahandler",
+          "config" : {
+            "daemon" : "zandbokz.chorroDaemon",
+            "inputEventGenerator" : "zandbokz.inputEventGenerator",
+            "key":"ZBEK_y"
           }
         },
         {"factory": "DaemonIHFtry",
